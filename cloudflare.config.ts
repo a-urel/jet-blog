@@ -1,15 +1,23 @@
 import { bindings, defineConfig, defineWorker } from "cf/config";
 import { createWorkersResponseStoreSelfContainedConfig } from "@vinext/cloudflare/cache/config";
 
+import { cloudflareDeployment } from "./src/lib/cloudflare-deployment.ts";
+
+// The Worker name and custom domains belong to the deployment, not to the
+// template: set CLOUDFLARE_WORKER_NAME and CLOUDFLARE_WORKER_DOMAINS in the
+// shell that builds and deploys (README "Deploying to Cloudflare").
+const deployment = cloudflareDeployment();
+
 const cache = await createWorkersResponseStoreSelfContainedConfig({
-  worker: "jet-blog",
-  bucket: "jet-blog-response-store-cache-bodies",
+  worker: deployment.workerName,
+  bucket: deployment.cacheBucket,
 });
 
 export default defineConfig({
   worker: defineWorker({
     ...cache,
-    name: "jet-blog",
+    name: deployment.workerName,
+    domains: deployment.domains,
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-21",
     assets: {
