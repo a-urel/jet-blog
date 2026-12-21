@@ -33,6 +33,33 @@ async function get(path, headers = {}) {
   return fetch(`${baseUrl}${path}`, { redirect: "manual", headers });
 }
 
+// Whether the runtime may serve this response to other visitors. `next start`
+// and Vercel say so in Cache-Control. vinext (Cloudflare Workers) always sends
+// a private Cache-Control for HTML and reports its own shared response cache
+// in X-Vinext-Cache: the first request for a route is a MISS, so one repeat
+// request decides.
+function servedFromVinextCache(response) {
+  return ["HIT", "STALE"].includes(response.headers.get("x-vinext-cache") ?? "");
+}
+
+async function sharedCacheable(response, path, headers = {}) {
+  if (!response.headers.has("x-vinext-cache")) {
+    return !(response.headers.get("cache-control") ?? "").includes("private");
+  }
+  if (servedFromVinextCache(response)) return true;
+
+  const repeat = await get(path, headers);
+  await repeat.arrayBuffer();
+  return servedFromVinextCache(repeat);
+}
+
+// Attribute order inside a tag differs between runtimes.
+function linkTag(html, ...attributes) {
+  return (html.match(/<link\b[^>]*>/g) ?? []).find((tag) =>
+    attributes.every((attribute) => tag.includes(attribute)),
+  );
+}
+
 function checkSecurityHeaders(path, response) {
   const csp = response.headers.get("content-security-policy") ?? "";
 
@@ -90,7 +117,7 @@ if (postPath) {
   // Visible comments are server-rendered into the shared page.
   check(postHtml.includes('id="comments-heading"'), `${postPath}: comments are not server-rendered`);
   check(
-    !(post.headers.get("cache-control") ?? "").includes("private"),
+    await sharedCacheable(post, postPath, {}),
     `${postPath}: post page is not publicly cacheable`,
   );
   checkSecurityHeaders(postPath, post);
@@ -126,7 +153,7 @@ if (homeHtml.includes('href="/page/2"')) {
   check(!secondHtml.includes("noindex"), "/page/2: listing page is not indexable");
   check(secondHtml.includes('aria-current="page"'), "/page/2: no current page in pagination");
   check(
-    !(second.headers.get("cache-control") ?? "").includes("private"),
+    await sharedCacheable(second, "/page/2", {}),
     "/page/2: listing page is not publicly cacheable",
   );
   checkSecurityHeaders("/page/2", second);
@@ -184,7 +211,7 @@ check(
 // Public pages stay shared, cacheable output: bookmark state loads in the
 // browser, so no per-user cookie may turn them private.
 check(
-  !(home.headers.get("cache-control") ?? "").includes("private"),
+  await sharedCacheable(home, "/", {}),
   "/: public page is not publicly cacheable",
 );
 
@@ -216,7 +243,10 @@ for (const path of ["/site-icon.png", "/apple-touch-icon.png"]) {
   );
   await icon.arrayBuffer();
 }
-check(/<link rel="icon" href="\/site-icon\.png\?v=\d+"/.test(homeHtml), "/: missing the site icon link");
+check(
+  /href="\/site-icon\.png\?v=\d+"/.test(linkTag(homeHtml, 'rel="icon"') ?? ""),
+  "/: missing the site icon link",
+);
 
 // /admin is disallowed, or everything is (no site origin, or indexing turned
 // off in the site settings).
@@ -257,9 +287,11 @@ if (staticPagePath) {
 
 // The Atom feed exists only with a configured site origin (absolute URLs);
 // without one it answers 404 and no discovery link is rendered.
-const feedLink = homeHtml.match(
-  /<link rel="alternate" type="application\/atom\+xml"[^>]*href="([^"]+)"/,
-)?.[1];
+const feedLink = linkTag(
+  homeHtml,
+  'rel="alternate"',
+  'type="application/atom+xml"',
+)?.match(/href="([^"]+)"/)?.[1];
 const feed = await get("/feed.xml");
 const feedXml = await feed.text();
 
@@ -280,7 +312,7 @@ if (feedLink) {
   check(!/\/(admin|login|auth)[/"<]|preview/.test(feedXml), "/feed.xml: links a private URL");
   check(!feedXml.includes("/pages/"), "/feed.xml: lists a static page");
   check(
-    !(feed.headers.get("cache-control") ?? "").includes("private"),
+    await sharedCacheable(feed, "/feed.xml", {}),
     "/feed.xml: feed is not publicly cacheable",
   );
   if (postPath) {
@@ -308,7 +340,8 @@ async function getSearch(query) {
   check(response.status === 200, `${path}: expected 200, got ${response.status}`);
   check(html.includes("noindex"), `${path}: search page is indexable`);
   check(
-    /private|no-store/.test(response.headers.get("cache-control") ?? ""),
+    /private|no-store/.test(response.headers.get("cache-control") ?? "") &&
+      !servedFromVinextCache(response),
     `${path}: search page is publicly cacheable (${response.headers.get("cache-control")})`,
   );
   check(!html.includes("Çok fazla arama"), `${path}: search rate limit hit during the smoke test`);
@@ -392,7 +425,7 @@ for (const [label, headers, expected] of [
     );
     check(canonicalOf(html) === path, `${path} (${label}): canonical is ${canonicalOf(html)}, expected ${path}`);
     check(
-      !(response.headers.get("cache-control") ?? "").includes("private"),
+      await sharedCacheable(response, path, headers),
       `${path} (${label}): public page is not publicly cacheable`,
     );
   }
