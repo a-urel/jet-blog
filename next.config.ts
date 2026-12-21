@@ -66,6 +66,12 @@ const nextConfig: NextConfig = {
     // images registered before that change may be up to 5 MiB.
     maximumResponseBody: 6_000_000,
     dangerouslyAllowLocalIP: isLoopbackSupabase(),
+    // Serve stored images as they are, without an optimizer. vite.config.ts
+    // sets this for the vinext (Cloudflare Workers) build, which does not
+    // route remote images through /_next/image: it would rewrite Supabase
+    // Storage URLs to the image transformation endpoint, which only exists on
+    // Supabase plans that include it.
+    unoptimized: process.env.IMAGES_UNOPTIMIZED === "true",
   },
   experimental: {
     serverActions: {

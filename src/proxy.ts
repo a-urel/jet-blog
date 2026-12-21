@@ -5,10 +5,10 @@ import { signInPathFor } from "@/features/auth/return-path";
 import { getProxyLocaleConfig } from "@/features/site-settings/proxy-locales";
 import {
   localeCookieName,
-  localeRequestHeader,
   resolveInterfaceLocale,
   type InterfaceLocale,
 } from "@/lib/interface-locales";
+import { localeRequestHeaders } from "@/lib/locale-request-headers";
 import {
   getSupabaseEnvironment,
   isSupabaseConfigured,
@@ -36,16 +36,19 @@ function localizedRewrite(request: NextRequest, locale: InterfaceLocale) {
   const url = request.nextUrl.clone();
   url.pathname = `/${locale}${url.pathname === "/" ? "" : url.pathname}`;
 
-  // Server Actions cannot read the [locale] root parameter; they read this
-  // header (src/i18n/request.ts). It always overwrites a client-sent value.
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.set(localeRequestHeader, locale);
+  // Shared caches must key on the locale cookie themselves: the same URL
+  // renders per locale cookie and Accept-Language, but no Vary header says so
+  // (Next.js 16 overwrites Vary on every App Router page response with its
+  // own RSC headers). See the README hosting checklist.
+  const requestHeaders = localeRequestHeaders(
+    request.method,
+    request.headers,
+    locale,
+  );
 
-  // The same URL renders per locale cookie and Accept-Language, but no Vary
-  // header says so: Next.js 16 overwrites Vary on every App Router page
-  // response (its own RSC headers). Shared caches must key on the locale
-  // cookie themselves; see the README hosting checklist.
-  return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
+  return requestHeaders
+    ? NextResponse.rewrite(url, { request: { headers: requestHeaders } })
+    : NextResponse.rewrite(url);
 }
 
 export async function proxy(request: NextRequest) {

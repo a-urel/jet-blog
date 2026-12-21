@@ -14,6 +14,10 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Claude Code session worktrees are full checkouts with their own builds.
     ".claude/**",
+    // vinext / Cloudflare build output and generated Worker types.
+    ".cloudflare/**",
+    ".vinext/**",
+    "dist/**",
   ]),
 ]);
 
