@@ -31,6 +31,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# cloudflare (local Worker secrets and build state)
+.dev.vars*
+.wrangler
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
