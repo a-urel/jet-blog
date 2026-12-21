@@ -1953,7 +1953,8 @@ runs automatically, and each step creates resources in your own accounts.
   Vercel overwrites `X-Forwarded-For` with the client address and does not
   forward client-sent values, so the limits cannot be bypassed by rotating
   the header. A proxy in front of Vercel would replace that address with its
-  own (Vercel's trusted-proxy option is an Enterprise feature).
+  own (Vercel's trusted-proxy option is an Enterprise feature). Leave
+  `CLIENT_IP_HEADER` empty on Vercel.
 - **HTTPS and HSTS.** Vercel redirects HTTP to HTTPS (308) and sends
   `Strict-Transport-Security: max-age=63072000` on custom domains (with
   `includeSubDomains; preload` on `*.vercel.app`). The application sends no
@@ -2106,6 +2107,15 @@ Any host must provide what Vercel provides above: `npm run build` and
 any HTML cache, or no HTML caching at the edge; a TLS-terminating proxy that
 overwrites `X-Forwarded-For` and sends HSTS; and a request body limit of at
 least 5 MB for media uploads.
+
+If the host's edge does not overwrite `X-Forwarded-For` but sets its own
+client-address header, name that header in the server-only `CLIENT_IP_HEADER`
+variable. The rate limits then read only that header and ignore
+`X-Forwarded-For` and `X-Real-IP`. Cloudflare is the main case: it appends to
+a client-sent `X-Forwarded-For`, so the first entry is client-controlled, and
+sets `CF-Connecting-IP` itself (`CLIENT_IP_HEADER=cf-connecting-ip`). Set the
+variable only when every request reaches the application through that edge;
+otherwise a client can send the header and choose its own address.
 
 ## Reader accounts (Phase 11)
 

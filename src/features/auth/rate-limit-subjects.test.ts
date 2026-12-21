@@ -4,6 +4,7 @@ import {
   authRateLimitSubjects,
   clientIpFromHeaders,
   normalizeEmail,
+  trustedClientIpHeader,
 } from "./rate-limit-subjects";
 
 describe("authRateLimitSubjects", () => {
@@ -50,5 +51,50 @@ describe("clientIpFromHeaders", () => {
       "10.0.0.2",
     );
     expect(clientIpFromHeaders(new Headers())).toBeNull();
+  });
+
+  it("reads only the configured header when one is trusted", () => {
+    const headers = new Headers({
+      "cf-connecting-ip": " 198.51.100.4 ",
+      "x-forwarded-for": "203.0.113.7, 198.51.100.4",
+    });
+    expect(clientIpFromHeaders(headers, "cf-connecting-ip")).toBe(
+      "198.51.100.4",
+    );
+  });
+
+  it("does not fall back to spoofable headers when the trusted one is missing", () => {
+    const headers = new Headers({
+      "x-forwarded-for": "203.0.113.7",
+      "x-real-ip": "10.0.0.2",
+    });
+    expect(clientIpFromHeaders(headers, "cf-connecting-ip")).toBeNull();
+  });
+
+  it("ignores a client-sent CF-Connecting-IP unless it is configured", () => {
+    const headers = new Headers({
+      "cf-connecting-ip": "198.51.100.4",
+      "x-forwarded-for": "203.0.113.7",
+    });
+    expect(clientIpFromHeaders(headers, null)).toBe("203.0.113.7");
+  });
+});
+
+describe("trustedClientIpHeader", () => {
+  it("is unset by default and for blank values", () => {
+    expect(trustedClientIpHeader(undefined)).toBeNull();
+    expect(trustedClientIpHeader("  ")).toBeNull();
+  });
+
+  it("normalizes the header name", () => {
+    expect(trustedClientIpHeader(" CF-Connecting-IP ")).toBe(
+      "cf-connecting-ip",
+    );
+  });
+
+  it("rejects anything that is not one header name", () => {
+    expect(() => trustedClientIpHeader("cf-connecting-ip, x-real-ip")).toThrow(
+      "CLIENT_IP_HEADER",
+    );
   });
 });
