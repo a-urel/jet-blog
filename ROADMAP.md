@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-11-14 (D5 answered; README "Deploying to Vercel" guide added)
+Last updated: 2026-12-21 (Phase 29: Cloudflare Workers build; README "Deploying to Cloudflare")
 
 `AGENTS.md` is the normative source for architecture, security, and delivery
 rules. This document turns those rules into ordered, reviewable increments. It
@@ -871,6 +871,7 @@ account-attribute decision, not a widening of the editorial role enum.
 | 26 | Published snapshots | Private working copy for live posts, republish/discard, immutable published versions | Phases 8, 10, 19, D3 revision | Done |
 | 27 | Site settings | Admin-edited white-label branding, accent, socials, locales, indexing; consumed by every public route | Phases 9, 17, 22, 23, D1 | Done |
 | 28 | Static pages and navigation | Admin-managed pages (legal texts), header/footer menus, privacy links in sign-up and comment forms | Phases 5, 9, 10, 22, 24 | Done |
+| 29 | Cloudflare Workers build | Second build of the same code as a Worker (vinext), per-deployment Worker name and domains, deployment guide | Phases 10, 22, D5 | Done locally; not deployed |
 
 Phases 11–13 were planned after the editorial MVP launch and do not block
 Phases 1–10. The user asked for Phase 11 before the deferred administration
@@ -2309,10 +2310,54 @@ falls back to the legal pages (there is no "no footer links" setting); page
 text has one language, so the `lang` of the page body is the interface's;
 the menu editor has no drag and drop (up/down buttons).
 
+### Phase 29 — Cloudflare Workers build
+
+Goal: a deployment can run on Cloudflare Workers instead of Vercel, from the
+same code and without a fork.
+
+Status: built and exercised locally in `workerd` on 2026-12-21
+(`claude/cloudflare-prep`, `claude/cloudflare-vinext`,
+`claude/cloudflare-template`). Not yet deployed to a Cloudflare account.
+Details: README "Deploying to Cloudflare".
+
+Decision (user, 2026-12-21): Cloudflare Workers becomes a supported target
+next to Vercel, because Vercel's commercial plans are expensive for small
+publications. This extends D5; Vercel stays documented and keeps working.
+
+Implementation choices:
+
+- **vinext, not a rewrite or OpenNext.** vinext runs the existing App Router
+  code on Vite with a Cloudflare adapter; `next build` is untouched. OpenNext
+  was the fallback and was not needed.
+- **Two builds, one code base.** `build` / `start` (Next.js) and
+  `build:cloudflare` / `preview:cloudflare` / `deploy:cloudflare` (vinext).
+  Every phase keeps both builds passing.
+- **Cache:** Workers Response Store inside the application Worker (R2 and a
+  SQLite Durable Object), so `updateTag` needs no separate cache service.
+- **Locale header only on non-page requests.** vinext bypasses its cache for
+  a request whose headers the Proxy changed, so `x-interface-locale` is set
+  for Server Actions only (`src/lib/locale-request-headers.ts`).
+- **Images unoptimized on the Worker** (`IMAGES_UNOPTIMIZED`), because the
+  default path needs Supabase image transformations.
+- **`CLIENT_IP_HEADER`** (opt-in, `cf-connecting-ip` on Cloudflare): the
+  rate limits read one named header instead of `X-Forwarded-For`, which
+  Cloudflare does not overwrite.
+- **Per-deployment names:** `CLOUDFLARE_WORKER_NAME` and
+  `CLOUDFLARE_WORKER_DOMAINS` (`src/lib/cloudflare-deployment.ts`); the
+  repository fixes neither.
+
+Known limits: not exercised against a real deployment (edge cache purge,
+300-second revalidation, CPU time on the free plan, `CF-Connecting-IP`
+inside the Worker, custom-domain setup); no image optimization on the
+Worker; vinext is a young dependency and is pinned, so each upgrade reruns
+both builds and the smoke test on both runtimes.
+
 ## Cross-cutting delivery rules
 
 - Every phase runs `npm run lint`, `npm run typecheck`, tests, and
   `npm run build` with repository scripts. Unrun checks are reported as unrun.
+  Since Phase 29, a change to routing, caching, the Proxy, or dependencies
+  also runs `npm run build:cloudflare`.
 - Every migration works on a clean local database and is tested with existing
   data when it changes behavior.
 - Every phase verifies one complete journey plus an error or denied-access path.
@@ -2378,7 +2423,9 @@ index type (HNSW or IVFFlat).
   Data API path) use the first `X-Forwarded-For`
   entry, which is only trustworthy behind a proxy that overwrites it; without
   one a client can rotate the header and is effectively unlimited. Vercel
-  overwrites the header (D5 reference host); other hosts must do the same.
+  overwrites the header (D5 reference host); other hosts must do the same
+  or name their own client-address header in `CLIENT_IP_HEADER` (Cloudflare:
+  `cf-connecting-ip`, set by `cloudflare.config.ts`).
   Add CAPTCHA if abuse appears.
 - Reader-generated content adds spam, moderation load, abuse handling, and
   account-deletion obligations. Phases 11–13 must ship with rate limits,
@@ -2386,6 +2433,10 @@ index type (HNSW or IVFFlat).
   an actively reviewed queue.
 
 ## Next step
+
+Phase 29 added a Cloudflare Workers build (README "Deploying to Cloudflare").
+Its next step is a first real deployment to measure what the local run cannot:
+edge cache purge after publishing, time-based revalidation, and CPU time.
 
 Every phase in the table (through Phase 28, static pages and navigation), both
 administration increments, and the first-admin bootstrap command are done, and

@@ -6,7 +6,8 @@ membership.
 
 ## Requirements
 
-- Node.js 22 or newer (Node.js 24 LTS recommended).
+- Node.js 22 or newer (Node.js 24 LTS recommended). The Cloudflare build
+  and deploy tooling needs 22.19 or newer.
 - npm; use the committed `package-lock.json` rather than another package manager.
 - Optional local Supabase: CLI 3.1.0. The experimental native runtime needs
   no Docker on Apple silicon with macOS 14+ or supported Linux systems.
@@ -41,6 +42,11 @@ need a Supabase instance. `npm start` serves the production build.
 
 `npm run test:smoke` checks a running server (see
 [Launch readiness](#launch-readiness-phase-10)).
+
+`npm run build:cloudflare` and `npm run preview:cloudflare` build and serve
+the same application as a Cloudflare Worker (see
+[Deploying to Cloudflare](#deploying-to-cloudflare)). The Next.js scripts
+above do not depend on them.
 
 `npm run test:rls` runs the local-Supabase RLS integration suite. Start the local
 stack first; the runner reads `supabase status`. The suite creates and removes
@@ -1931,8 +1937,9 @@ the invalidation map, security headers, and the new error keys.
 ## Deploying to Vercel
 
 jet-blog is a template: the repository fixes no production domain, brand, or
-hosted project (D5). Vercel is the documented reference host. Other hosts can
-work, but they are not documented here; see
+hosted project (D5). Vercel is the documented reference host, and
+[Deploying to Cloudflare](#deploying-to-cloudflare) describes the second
+supported target. Other hosts can work, but they are not documented here; see
 [Other hosts](#other-hosts) for what they must provide. Nothing in this section
 runs automatically, and each step creates resources in your own accounts.
 
@@ -2116,6 +2123,149 @@ a client-sent `X-Forwarded-For`, so the first entry is client-controlled, and
 sets `CF-Connecting-IP` itself (`CLIENT_IP_HEADER=cf-connecting-ip`). Set the
 variable only when every request reaches the application through that edge;
 otherwise a client can send the header and choose its own address.
+
+## Deploying to Cloudflare
+
+The same code also builds into a Cloudflare Worker. `next build` is unchanged
+and stays the Vercel path; a second build, `npm run build:cloudflare`, uses
+[vinext](https://vinext.dev) (the Next.js API surface on Vite) with the
+Cloudflare adapter and writes the Worker to `dist/` and `.cloudflare/`.
+
+**Status.** The Worker was exercised locally in `workerd`
+(`npm run preview:cloudflare`): the smoke test, reader sign-up and password
+reset, bookmarks, comments, the locale switcher, site settings, the editor,
+draft privacy, and per-locale caching. It has not been deployed to a
+Cloudflare account from this repository yet, so the steps below are checked
+against the tool documentation but not against a live deployment. Not yet
+measured on the real edge: cache purge after publishing, the 300-second
+revalidation, and CPU time per request.
+
+### What differs from Vercel
+
+- **Cache.** Rendered pages and `fetch` data are stored by the Workers
+  Response Store inside the application Worker: an R2 bucket for bodies and a
+  SQLite Durable Object for metadata, both declared in `cloudflare.config.ts`
+  and created by the deploy. `updateTag` and `revalidatePath` invalidate that
+  store. vinext always sends `Cache-Control: private` for HTML and reports its
+  own cache in the `X-Vinext-Cache` response header (`HIT`, `MISS`, `STALE`,
+  `BYPASS`), so no other CDN layer caches pages.
+- **Interface language.** `src/proxy.ts` runs before the cache and rewrites
+  to `/<locale>/…`, so each locale has its own cached copy. vinext skips the
+  cache for a request whose headers the Proxy changed; that is why the Proxy
+  sets `x-interface-locale` only on non-`GET`/`HEAD` requests
+  (`src/lib/locale-request-headers.ts`).
+- **Images are served as stored.** vinext passes remote images to a URL
+  rewriter that targets Supabase's image transformation endpoint, which not
+  every Supabase plan has. `vite.config.ts` therefore sets
+  `IMAGES_UNOPTIMIZED=true`, which `next.config.ts` maps to
+  `images.unoptimized`: covers, media, and avatars are delivered at their
+  uploaded size (at most 4 MiB). Set `IMAGES_UNOPTIMIZED=false` for the build
+  only when the Supabase project has image transformations.
+- **Client IP for rate limits.** Cloudflare appends to a client-sent
+  `X-Forwarded-For`, so `cloudflare.config.ts` sets
+  `CLIENT_IP_HEADER=cf-connecting-ip` as a Worker variable. Do not put the
+  Worker behind another proxy that hides that header.
+- **HTTPS and HSTS.** Both are zone settings in the Cloudflare dashboard
+  (SSL/TLS → Edge Certificates: *Always Use HTTPS* and *HSTS*). The
+  application sends no HSTS header itself.
+- **Limits.** The Worker's server code is about 1.9 MB compressed; the free
+  plan allows 3 MiB and the paid plan 10 MiB. The free plan also limits CPU
+  time to 10 ms per request, which server rendering can exceed; plan for
+  Workers Paid if requests fail with a CPU limit error. R2 must be enabled on
+  the account. Request bodies far above the 4 MiB media limit are accepted.
+- **Region.** A Worker runs near the reader, and every render talks to
+  Supabase. The configuration sets no
+  [placement](https://developers.cloudflare.com/workers/configuration/placement/);
+  if pages are slow far from the Supabase region, add `placement` to
+  `cloudflare.config.ts`.
+
+### 1. Supabase project
+
+Follow [step 1](#1-create-and-migrate-the-supabase-project) and
+[step 4](#4-supabase-auth-settings) of the Vercel guide; they do not depend on
+the host. Use one hosted Supabase project per site.
+
+### 2. Deployment settings
+
+The Worker name and domain belong to the deployment, not to the repository.
+`cloudflare.config.ts` reads them from the environment
+(`src/lib/cloudflare-deployment.ts` validates them):
+
+| Variable | Value |
+| --- | --- |
+| `CLOUDFLARE_WORKER_NAME` | Name of the Worker, at most 57 lowercase letters, digits, and inner hyphens. Default `jet-blog`. The cache bucket is `<name>-cache`. |
+| `CLOUDFLARE_WORKER_DOMAINS` | Optional comma-separated hostnames, for example `example.org,www.example.org`. Each becomes a Worker custom domain on deploy. Empty: the Worker is reachable on its `workers.dev` address only. |
+| `NEXT_PUBLIC_SUPABASE_URL` | Hosted project URL. |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Hosted publishable key. |
+| `NEXT_PUBLIC_SITE_URL` | The production origin, without a trailing path. |
+| `NEXT_PUBLIC_SITE_NAME` | Optional fallback name until the site settings are saved. |
+
+All of these are read at build time. Set them in the shell or CI job that
+runs the build, or in `.env.production.local` (ignored by Git), which the
+production build prefers over `.env.local`. That file is also read by
+`npm run build` and `npm run preview:cloudflare` on the same checkout, so a
+local production build then talks to the hosted project; remove or rename it
+when you go back to local work.
+
+Two sites from one checkout need two names: each name gets its own Worker,
+cache bucket, and Durable Object, and nothing is shared between them. A
+hostname must belong to a zone in the same Cloudflare account, and an
+existing DNS record for it has to be removed first.
+
+`SUPABASE_SECRET_KEY` is not a build variable. It is declared as a secret
+binding and set on the Worker in step 4. Never put it in a `NEXT_PUBLIC_*`
+variable or in `cloudflare.config.ts`.
+
+### 3. Build and try it locally
+
+```bash
+npm run build:cloudflare
+npm run preview:cloudflare
+```
+
+`preview:cloudflare` serves the built Worker in `workerd` on
+http://localhost:4173. It reads the secret key from `.dev.vars` (ignored by
+Git), one `SUPABASE_SECRET_KEY=<key>` line. `npm run dev:cloudflare` is the
+same runtime with hot reload on port 3001; day-to-day development can stay on
+`npm run dev`.
+
+The Cloudflare tooling needs Node.js 22.19 or newer.
+
+### 4. Deploy
+
+Nothing here runs automatically, and each command changes resources in your
+Cloudflare account.
+
+```bash
+npx cf auth login
+npm run deploy:cloudflare
+npx cf workers secrets update SUPABASE_SECRET_KEY --worker <name> --type secret_text
+```
+
+`cf auth login` opens the browser once; a CI job uses `CLOUDFLARE_API_TOKEN`
+instead. `deploy:cloudflare` builds, creates the R2 bucket when it does not
+exist, uploads the Worker, and applies the custom domains. Run the secrets
+command in a terminal and enter the key when it asks, rather than passing it
+with `--text`, so it stays out of the shell history. The admin pages that use the secret key
+(`/admin/members`) fail until the secret is set.
+
+`npm run deploy:cloudflare -- --dry-run` validates the setup without building
+or uploading.
+
+### 5. First admin and verification
+
+Create the first admin as in
+[step 5](#5-first-deploy-and-first-admin) of the Vercel guide, then:
+
+```bash
+SMOKE_BASE_URL=<origin> npm run test:smoke
+```
+
+The smoke test reads `X-Vinext-Cache` on this runtime. Then check by hand
+what the local run cannot show: a published post appears on the home page
+within seconds, an unpublished one disappears, and a second browser language
+gets its own interface language. Backups are the same as on any host; see
+[docs/backup-and-restore.md](./docs/backup-and-restore.md).
 
 ## Reader accounts (Phase 11)
 

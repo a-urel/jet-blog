@@ -27,7 +27,7 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": [
         "run",
-        "start:vinext",
+        "preview:cloudflare",
         "--",
         "--port",
         "4173",
